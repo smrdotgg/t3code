@@ -29,9 +29,12 @@ const connectConfig: DesktopBridge["connectConfig"] =
   clerkPublishableKey && clerkJwtTemplate && relayUrl
     ? { clerkPublishableKey, clerkJwtTemplate, relayUrl }
     : null;
+const desktopBuildVariant =
+  process.env.T3CODE_DESKTOP_VARIANT?.trim() === "bun-aot" ? "bun-aot" : "standard";
 const publicConfigDefine = {
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(clerkPublishableKey ?? ""),
   __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
+  __T3CODE_BUILD_VARIANT__: JSON.stringify(desktopBuildVariant),
 };
 
 const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;

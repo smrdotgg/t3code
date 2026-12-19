@@ -9,6 +9,7 @@ import {
   type LinuxPasswordStoreSwitch,
   type LinuxPasswordStorePreference,
 } from "../linuxSecretStorage.ts";
+import { DESKTOP_LINUX_DEV_ENTRY_NAME, DESKTOP_LINUX_ENTRY_NAME } from "./DesktopBuildVariant.ts";
 import {
   resolveDesktopBaseDir,
   resolveDesktopStateDir,
@@ -31,7 +32,7 @@ export interface EarlyLinuxElectronOptions {
 }
 
 export const resolveLinuxDesktopEntryName = (isDevelopment: boolean): string =>
-  isDevelopment ? "com.t3tools.T3Code.Development.desktop" : "com.t3tools.T3Code.desktop";
+  isDevelopment ? DESKTOP_LINUX_DEV_ENTRY_NAME : DESKTOP_LINUX_ENTRY_NAME;
 
 const trimNonEmpty = (value: string | undefined): string | null => {
   const trimmed = value?.trim();

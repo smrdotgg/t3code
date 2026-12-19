@@ -26,7 +26,10 @@ const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Dura
     ChildProcessSpawner.ChildProcessSpawner,
     yield* ChildProcessSpawner.ChildProcessSpawner,
   ).pipe(Context.add(ProcessLauncher, { currentPid: Effect.undefined }));
-  if ((yield* HostProcess.Platform) !== "linux") return fallback;
+  // Bun already uses posix_spawn natively and does not support the Node IPC proxy channel.
+  if ((yield* HostProcess.Platform) !== "linux" || typeof process.versions.bun === "string") {
+    return fallback;
+  }
 
   const helper = NodeChildProcessSpawner.layerProxyProcess({
     executable: yield* HostProcess.ExecutablePath,

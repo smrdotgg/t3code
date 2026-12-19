@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- native inference and IPC cleanup need killable Promise boundaries outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSea from "node:sea";
+import { isBunCompiledExecutable } from "@t3tools/shared/HostProcess";
 import {
   bindAudioCpp,
   type AudioCppAlignedWord,
@@ -152,7 +153,7 @@ export async function runLocalSynthesisWorker() {
 }
 
 const workerArgs = () =>
-  NodeSea.isSea()
+  NodeSea.isSea() || isBunCompiledExecutable()
     ? ["__speech-worker", "synthesis"]
     : ["--input-type=module", "-e", `const baseUrl = ${JSON.stringify(import.meta.url)};${entry}`];
 

@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeSea from "node:sea";
+import { isBunCompiledExecutable } from "@t3tools/shared/HostProcess";
 import type { SpeechStreamText } from "@t3tools/contracts";
 import { createSpeechAudio } from "./audio.ts";
 
@@ -275,7 +276,9 @@ export async function runNativeSpeechWorker(mode: "discover" | "model", moduleUr
 }
 
 function speechWorkerArgs(mode: "discover" | "model", moduleUrl?: string) {
-  if (NodeSea.isSea()) return ["__speech-worker", mode, ...(moduleUrl ? [moduleUrl] : [])];
+  if (NodeSea.isSea() || isBunCompiledExecutable()) {
+    return ["__speech-worker", mode, ...(moduleUrl ? [moduleUrl] : [])];
+  }
   // Normal Node and Electron hosts can evaluate the same entry without a sibling artifact.
   const loader = `const baseUrl = ${JSON.stringify(import.meta.url)};
     const moduleUrl = process.argv[1];${loaderEntry}`;

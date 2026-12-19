@@ -114,8 +114,18 @@ export const InvokedAs = Context.Reference<string>("@t3tools/shared/HostProcess/
   defaultValue: () => process.argv0,
 });
 
+export function isBunCompiledExecutable(): boolean {
+  if (typeof process.versions.bun !== "string") return false;
+  if ((globalThis as { __T3CODE_BUN_AOT__?: boolean }).__T3CODE_BUN_AOT__ === true) return true;
+  const entry = process.argv[1];
+  return (
+    entry !== undefined &&
+    (entry.startsWith("/$bunfs/") || entry.startsWith("B:\\~BUN\\") || entry.startsWith("B:/~BUN/"))
+  );
+}
+
 export const IsExecutable = Context.Reference<boolean>("@t3tools/shared/HostProcess/IsExecutable", {
-  defaultValue: () => NodeSea.isSea(),
+  defaultValue: () => NodeSea.isSea() || isBunCompiledExecutable(),
 });
 
 export class HostnameLookupError extends Schema.TaggedError<HostnameLookupError>()(

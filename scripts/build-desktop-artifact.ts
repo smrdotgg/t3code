@@ -66,6 +66,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 const DESKTOP_APP_ID = "com.t3tools.t3code";
+const DESKTOP_BUN_APP_ID = "com.smrdotgg.t3code.bun";
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -192,6 +193,7 @@ interface BuildCliInput {
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
+  readonly bunAot: Option.Option<boolean>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -977,6 +979,7 @@ interface ResolvedBuildOptions {
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
+  readonly bunAot: boolean;
 }
 
 interface StagePackageJson {
@@ -1018,6 +1021,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/apple-speech/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
+  "!apps/desktop/prod-resources/bun-server",
+  "!apps/desktop/prod-resources/bun-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz.sha256",
   "!apps/desktop/gnome-extension",
@@ -1088,6 +1093,14 @@ export const WINDOWS_SERVER_EXTRA_RESOURCES = [
     from: WINDOWS_SERVER_RESOURCE_SOURCE_DIR,
     to: ".",
     filter: [WINDOWS_SERVER_ASAR_RESOURCE, `${WINDOWS_SERVER_ASAR_RESOURCE}.unpacked/**/*`],
+  },
+] as const;
+export const BUN_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/bun-server";
+export const BUN_SERVER_EXTRA_RESOURCES = [
+  {
+    from: BUN_SERVER_RESOURCE_SOURCE_DIR,
+    to: "bun-server",
+    filter: ["**/*"],
   },
 ] as const;
 export const WSL_RUNTIME_ARCHIVE_NAME = "wsl-runtime.tar.gz";
@@ -1763,6 +1776,7 @@ const BuildEnvConfig = Config.all({
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
   wslRuntime: Config.String("T3CODE_DESKTOP_WSL_RUNTIME").pipe(Config.option),
+  bunAot: Config.Boolean("T3CODE_DESKTOP_BUN_AOT").pipe(Config.withDefault(false)),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -1855,6 +1869,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
 
   const wslRuntime =
     Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
+  const bunAot = resolveBooleanFlag(input.bunAot, env.bunAot);
 
   return {
     platform,
@@ -1869,6 +1884,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdates,
     mockUpdateServerPort,
     wslRuntime,
+    bunAot,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -1945,6 +1961,7 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
   repoRoot: string,
   appVersion: string,
   verbose: boolean,
+  bunAot = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1970,7 +1987,10 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd: repoRoot,
             shell: spawnCommand.shell,
-            env: { APP_VERSION: appVersion },
+            env: {
+              APP_VERSION: appVersion,
+              T3CODE_DESKTOP_VARIANT: bunAot ? "bun-aot" : "standard",
+            },
             extendEnv: true,
           }),
           { label: "vp run build:desktop", verbose },
@@ -2901,10 +2921,12 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
   return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
 }
 
-export function resolveDesktopProductName(version: string): string {
-  return resolveDesktopUpdateChannel(version) === "nightly"
-    ? "T3 Code (Nightly)"
-    : (desktopPackageJson.productName ?? "T3 Code");
+export function resolveDesktopProductName(version: string, bunAot = false): string {
+  const isNightly = resolveDesktopUpdateChannel(version) === "nightly";
+  if (bunAot) {
+    return isNightly ? "T3 Code Bun (Nightly)" : "T3 Code Bun (Beta)";
+  }
+  return isNightly ? "T3 Code (Nightly)" : (desktopPackageJson.productName ?? "T3 Code");
 }
 
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
@@ -2923,12 +2945,17 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   officeUnpack: readonly string[] = [],
+  bunAot = false,
 ) {
+  const appId = bunAot ? DESKTOP_BUN_APP_ID : DESKTOP_APP_ID;
+  const productName = resolveDesktopProductName(version, bunAot);
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId,
+    productName,
+    artifactName: bunAot
+      ? "T3-Code-Bun-${version}-${arch}.${ext}"
+      : "T3-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2967,12 +2994,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(bunAot ? BUN_SERVER_EXTRA_RESOURCES : []),
     ],
   };
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (!bunAot && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -3028,8 +3056,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
+          name: bunAot ? "T3 Code Bun" : "T3 Code",
+          schemes: bunAot ? ["t3code-bun", "t3code-bun-dev"] : ["t3code", "t3code-dev"],
         },
         {
           name: "Web site URL",
@@ -3050,7 +3078,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${resolveDesktopProductName(version)} ${version} Installer`,
+      title: `${productName} ${version} Installer`,
       background: `dmg/dmg-background-${updateChannel}.png`,
       window: {
         width: 640,
@@ -3074,21 +3102,21 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
     buildConfig.linux = {
       target: target === "AppImage" ? [target, "deb"] : [target],
-      executableName: "t3code",
+      executableName: bunAot ? "t3code-bun" : "t3code",
       icon: "icons",
       category: "Development",
       synopsis: "Desktop GUI for coding agents",
       maintainer: "T3 Tools <hello@t3.codes>",
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
+          name: bunAot ? "T3 Code Bun" : "T3 Code",
+          schemes: bunAot ? ["t3code-bun", "t3code-bun-dev"] : ["t3code", "t3code-dev"],
         },
       ],
       desktop: {
         entry: {
           // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
-          StartupWMClass: "com.t3tools.T3Code",
+          StartupWMClass: bunAot ? "com.smrdotgg.T3CodeBun" : "com.t3tools.T3Code",
         },
       },
     };
@@ -3255,6 +3283,134 @@ export const packWindowsServerAsar = Effect.fn("packWindowsServerAsar")(function
       asarPath: input.asarPath,
       cause: new Error(`expected native binaries at ${unpackedDirPath}, but none were unpacked`),
     });
+  }
+});
+
+export const stageBunAotServer = Effect.fn("stageBunAotServer")(function* (input: {
+  readonly stageRoot: string;
+  readonly stageAppDir: string;
+  readonly repoRoot: string;
+  readonly serverDistDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly appVersion: string;
+  readonly runtimeExternalDependencies: Record<string, string>;
+  readonly fffNodeVersion: string;
+  readonly allowBuilds: Record<string, boolean>;
+  readonly patchedDependencies: Record<string, string>;
+  readonly overrides: Record<string, string>;
+  readonly verbose: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const bunServerDir = path.join(input.stageAppDir, BUN_SERVER_RESOURCE_SOURCE_DIR);
+  const binaryName = input.platform === "win" ? "t3-server-bun.exe" : "t3-server-bun";
+  const outputBinaryPath = path.join(bunServerDir, binaryName);
+  yield* fs.makeDirectory(bunServerDir, { recursive: true });
+
+  yield* Effect.log("[desktop-artifact] Compiling server with Bun AOT (`bun compile`)...");
+  const bunScriptPath = path.join(input.repoRoot, "scripts/build-server-bun-aot.ts");
+  const bunCommand = yield* resolveSpawnCommand("bun", [
+    bunScriptPath,
+    "--entry",
+    path.join(input.serverDistDir, "bin.mjs"),
+    "--out",
+    outputBinaryPath,
+  ]);
+  yield* runCommand(
+    ChildProcess.make(bunCommand.command, bunCommand.args, {
+      cwd: input.repoRoot,
+      shell: bunCommand.shell,
+    }),
+    { label: "bun scripts/build-server-bun-aot.ts", verbose: input.verbose },
+  );
+
+  yield* fs.copy(path.join(input.serverDistDir, "client"), path.join(bunServerDir, "client"));
+
+  // Stage hoisted physical node_modules beside the Bun AOT binary so external native addons load cleanly.
+  let sourceNodeModulesDir: string;
+  if (input.platform === "win") {
+    sourceNodeModulesDir = path.join(input.stageRoot, "server", "node_modules");
+  } else {
+    const depsStageDir = path.join(input.stageRoot, "bun-server-deps");
+    yield* fs.makeDirectory(depsStageDir, { recursive: true });
+    const deps = {
+      ...input.runtimeExternalDependencies,
+      ...resolveFffNativeDependencies(input.platform, input.arch, input.fffNodeVersion),
+    };
+    const patchedDeps = createStagePatchedDependencies(input.patchedDependencies, deps);
+    const depsPkgJson = {
+      name: "t3code-bun-server",
+      version: input.appVersion,
+      private: true,
+      packageManager: rootPackageJson.packageManager,
+      dependencies: deps,
+    };
+    yield* fs.writeFileString(
+      path.join(depsStageDir, "package.json"),
+      `${yield* encodeJsonString(depsPkgJson)}\n`,
+    );
+    const depsWorkspaceConfig = {
+      ...createStageWorkspaceConfig({
+        platform: input.platform,
+        arch: input.arch,
+        allowBuilds: input.allowBuilds,
+        patchedDependencies: patchedDeps,
+        overrides: input.overrides,
+      }),
+      nodeLinker: "hoisted" as const,
+    };
+    yield* fs.writeFileString(
+      path.join(depsStageDir, "pnpm-workspace.yaml"),
+      yield* encodeStageWorkspaceConfig(depsWorkspaceConfig),
+    );
+    if (Object.keys(patchedDeps).length > 0) {
+      yield* fs.copy(path.join(input.repoRoot, "patches"), path.join(depsStageDir, "patches"));
+    }
+    yield* Effect.log(
+      "[desktop-artifact] Installing hoisted runtime externals for Bun AOT server...",
+    );
+    const installCommand = yield* resolveSpawnCommand("vp", [...STAGE_INSTALL_ARGS]);
+    yield* runCommand(
+      ChildProcess.make(installCommand.command, installCommand.args, {
+        cwd: depsStageDir,
+        shell: installCommand.shell,
+      }),
+      { label: "vp install --prod (bun-server externals)", verbose: input.verbose },
+    );
+    yield* pruneOnnxBindings(depsStageDir, input.platform, input.arch);
+    sourceNodeModulesDir = path.join(depsStageDir, "node_modules");
+  }
+
+  yield* fs.copy(sourceNodeModulesDir, path.join(bunServerDir, "node_modules"));
+  const binStat = yield* fs.stat(outputBinaryPath);
+  yield* Effect.log(
+    `[desktop-artifact] Staged Bun AOT server (${binaryName}, ${(Number(binStat.size) / (1024 * 1024)).toFixed(1)} MiB).`,
+  );
+
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostArch = yield* HostProcess.Architecture;
+  const expectedHostPlatform =
+    input.platform === "win" ? "win32" : input.platform === "mac" ? "darwin" : "linux";
+  if (hostPlatform === expectedHostPlatform && hostArch === input.arch) {
+    yield* Effect.log("[desktop-artifact] Smoke-testing staged Bun AOT server...");
+    const smokeCommand = yield* resolveSpawnCommand("node", [
+      path.join(input.repoRoot, "scripts/smoke-server-bun-aot.mjs"),
+      "--binary",
+      outputBinaryPath,
+      "--node-modules",
+      path.join(bunServerDir, "node_modules"),
+      "--static-dir",
+      path.join(bunServerDir, "client"),
+    ]);
+    yield* runCommand(
+      ChildProcess.make(smokeCommand.command, smokeCommand.args, {
+        cwd: input.repoRoot,
+        shell: smokeCommand.shell,
+      }),
+      { label: "node scripts/smoke-server-bun-aot.mjs", verbose: input.verbose },
+    );
   }
 });
 
@@ -3985,7 +4141,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
+    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose, options.bunAot);
   }
 
   const requiredBuildInputs = [
@@ -4195,7 +4351,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: options.bunAot ? "t3code-bun" : "t3code",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -4225,6 +4381,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
+      options.bunAot,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4281,6 +4438,23 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       verbose: options.verbose,
     });
   }
+  if (options.bunAot) {
+    yield* stageBunAotServer({
+      stageRoot,
+      stageAppDir,
+      repoRoot,
+      serverDistDir: distDirs.serverDist,
+      platform: options.platform,
+      arch: options.arch,
+      appVersion,
+      runtimeExternalDependencies: resolvedServerRuntimeExternalDependencies,
+      fffNodeVersion: serverPackageJson.dependencies["@ff-labs/fff-node"],
+      allowBuilds: workspaceAllowBuilds,
+      patchedDependencies: workspacePatchedDependencies,
+      overrides: resolvedOverrides,
+      verbose: options.verbose,
+    });
+  }
   yield* stageCursorSdkPlatformPackages(
     path.join(
       options.platform === "win" ? path.join(stageRoot, "server") : stageAppDir,
@@ -4302,6 +4476,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   // electron-builder treats empty signing variables as enabled; scrub them before spawning.
   const buildEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(options.bunAot ? { T3CODE_DESKTOP_BUN_AOT: "true" } : {}),
   };
   // 7-Zip encodes DOS timestamps in local time, including for assets with a fixed mtime.
   if (options.platform === "mac") buildEnv.TZ = "UTC";
@@ -4390,13 +4565,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   if (options.platform === "win") {
     yield* validateWindowsPackagedPayload({
       stageDistDir,
-      appExecutableName: `${resolveDesktopProductName(appVersion)}.exe`,
+      appExecutableName: `${resolveDesktopProductName(appVersion, options.bunAot)}.exe`,
       targetArch: options.arch,
       appVersion,
       expectWslRuntime: bundlesWslRuntime({
         platform: options.platform,
         runtimeArchivePath: options.wslRuntime,
       }),
+      ...(options.bunAot ? { fileLimit: Number.POSITIVE_INFINITY } : {}),
       verbose: options.verbose,
     });
   }
@@ -4527,6 +4703,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   wslRuntime: Flag.String("wsl-runtime").pipe(
     Flag.withDescription(
       "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed as the WSL runtime of a Windows build (env: T3CODE_DESKTOP_WSL_RUNTIME).",
+    ),
+    Flag.optional,
+  ),
+  bunAot: Flag.Boolean("bun-aot").pipe(
+    Flag.withDescription(
+      "Compile apps/server with `bun compile` (AOT) and package as side-by-side T3 Code Bun (env: T3CODE_DESKTOP_BUN_AOT).",
     ),
     Flag.optional,
   ),

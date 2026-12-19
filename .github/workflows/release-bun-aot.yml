@@ -1,0 +1,262 @@
+name: Release T3 Code Bun (AOT)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave blank for <base>-nightly.YYYYMMDD.<run>)"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "Create a GitHub prerelease with the built installers"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "bun-aot-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/apps/server/package.json'
+          git checkout --detach FETCH_HEAD
+
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_version="$(jq -r '.version' apps/server/package.json)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == bun-aot-v* ]]; then
+            version="${GITHUB_REF_NAME#bun-aot-v}"
+            tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            version="${{ inputs.version }}"
+            tag="bun-aot-v${version}"
+          else
+            date_part="$(date -u +%Y%m%d)"
+            version="${base_version}-nightly.${date_part}.${GITHUB_RUN_NUMBER}"
+            tag="bun-aot-v${version}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  build_bundle:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Align package versions
+        run: node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+
+      - name: Build desktop, server, and web bundles (bun-aot variant)
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          T3CODE_DESKTOP_VARIANT: bun-aot
+        run: vp run build:desktop:bundle
+
+      - name: Preserve web asset manifest for artifact upload
+        shell: bash
+        run: |
+          client=apps/server/dist/client
+          if [[ -f "$client/.vite/manifest.json" ]]; then
+            cp "$client/.vite/manifest.json" "$client/vite-manifest.release.json"
+          fi
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: js-bundle-bun-aot
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          include-hidden-files: true
+          retention-days: 3
+
+  build_desktop:
+    needs: [prepare, build_bundle]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64 (NSIS)
+            runner: windows-latest
+            platform: win
+            target: nsis
+            arch: x64
+            rust_target: x86_64-pc-windows-msvc
+          - label: macOS arm64 (DMG)
+            runner: macos-15
+            platform: mac
+            target: dmg
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Setup Bun 1.5.0
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Verify Bun version
+        shell: bash
+        run: bun --version
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@v4
+        with:
+          path: native/resource-monitor/target/${{ matrix.rust_target }}/release/t3-resource-monitor${{ matrix.platform == 'win' && '.exe' || '' }}
+          key: resource-monitor-${{ matrix.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust_target }}"
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: js-bundle-bun-aot
+          path: apps
+
+      - name: Restore web asset manifest
+        shell: bash
+        run: |
+          client=apps/server/dist/client
+          if [[ -f "$client/vite-manifest.release.json" ]]; then
+            mkdir -p "$client/.vite"
+            mv "$client/vite-manifest.release.json" "$client/.vite/manifest.json"
+          fi
+
+      - name: Align package versions
+        run: node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+
+      - name: Package T3 Code Bun (AOT) desktop installer
+        shell: bash
+        env:
+          T3CODE_DESKTOP_VARIANT: bun-aot
+          T3CODE_DESKTOP_BUN_AOT: "true"
+        run: |
+          set -euo pipefail
+          node scripts/build-desktop-artifact.ts \
+            --platform "${{ matrix.platform }}" \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --build-version "${{ needs.prepare.outputs.version }}" \
+            --output-dir release-bun \
+            --skip-build \
+            --bun-aot \
+            --verbose
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3code-bun-aot-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            release-bun/*.exe
+            release-bun/*.dmg
+            release-bun/*.zip
+            release-bun/*.AppImage
+            release-bun/*.blockmap
+          if-no-files-found: error
+
+  publish_release:
+    if: ${{ github.event_name == 'push' || inputs.publish_release }}
+    needs: [prepare, build_desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: List release artifacts
+        run: ls -lh release-artifacts
+
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
+          NOTES=$(cat <<'EOF'
+          Experimental **Bun AOT (`bun compile`)** build of T3 Code Desktop (`apps/server` compiled ahead-of-time to native machine code with Bun 1.5.0).
+
+          ### Side-by-side safety (won't clash with official T3 Code)
+          - **App name:** `T3 Code Bun (Nightly)`
+          - **App ID / Windows NSIS GUID / macOS Bundle ID:** `com.smrdotgg.t3code.bun`
+          - **Electron userData & single-instance lock:** `t3code-bun-v2`
+          - **T3 home & SQLite database:** `~/.t3-bun` (unless `T3CODE_HOME` is explicitly set)
+          - **URI scheme:** `t3code-bun://` (leaves `t3code://` untouched)
+          - **Auto-updates:** disabled so it never overwrites itself with upstream Node builds.
+          EOF
+          )
+          gh release create "$TAG" release-artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "T3 Code Bun AOT ${VERSION}" \
+            --notes "$NOTES" \
+            --prerelease

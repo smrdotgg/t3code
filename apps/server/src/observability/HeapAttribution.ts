@@ -13,7 +13,12 @@ const SPIKE_COOLDOWN_SAMPLES = 60;
 const RECENT_SPANS = 32;
 const REPORTED_SPANS = 8;
 
-const readHeapUsed = () => NodeV8.getHeapStatistics().used_heap_size;
+// Under Bun/JSC, v8.getHeapStatistics() walks the full heap on every call (~500x slower);
+// process.memoryUsage().heapUsed is O(1) and keeps per-span attribution overhead negligible.
+const readHeapUsed =
+  typeof process.versions.bun === "string"
+    ? () => process.memoryUsage().heapUsed
+    : () => NodeV8.getHeapStatistics().used_heap_size;
 
 interface Growth {
   readonly name: string;

@@ -175,6 +175,45 @@ function resourceMonitorBinaryName(platform: NodeJS.Platform): string {
   return platform === "win32" ? "t3-resource-monitor.exe" : "t3-resource-monitor";
 }
 
+interface BunAotServerLocation {
+  readonly executablePath: string;
+  readonly clientDir: string;
+  readonly nodeModulesDir: string;
+}
+
+function bunAotServerBinaryName(platform: NodeJS.Platform): string {
+  return platform === "win32" ? "t3-server-bun.exe" : "t3-server-bun";
+}
+
+const resolveBunAotServer = Effect.fn("desktop.backendConfiguration.resolveBunAotServer")(
+  function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const binaryName = bunAotServerBinaryName(environment.platform);
+    const candidates = environment.isPackaged
+      ? [environment.path.join(environment.resourcesPath, "bun-server", binaryName)]
+      : [
+          environment.path.join(environment.rootDir, "apps/server/dist-bun", binaryName),
+          ...environment.resolveResourcePathCandidates(
+            environment.path.join("bun-server", binaryName),
+          ),
+        ];
+
+    for (const candidate of candidates) {
+      if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        const serverDir = environment.path.dirname(candidate);
+        return Option.some<BunAotServerLocation>({
+          executablePath: candidate,
+          clientDir: environment.path.join(serverDir, "client"),
+          nodeModulesDir: environment.path.join(serverDir, "node_modules"),
+        });
+      }
+    }
+
+    return Option.none<BunAotServerLocation>();
+  },
+);
+
 const resolveResourceMonitorPath = Effect.fn(
   "desktop.backendConfiguration.resolveResourceMonitorPath",
 )(function* () {
@@ -519,6 +558,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   function* (
     input: SharedBootstrapInput & {
       readonly resourceMonitorPath: Option.Option<string>;
+      readonly bunAotServer: Option.Option<BunAotServerLocation>;
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
@@ -554,6 +594,30 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       }),
       ...buildObservabilityFragment(input.observabilitySettings),
     };
+
+    if (Option.isSome(input.bunAotServer)) {
+      const bunServer = input.bunAotServer.value;
+      return {
+        executablePath: bunServer.executablePath,
+        args: ["--bootstrap-fd", "3"],
+        entryPath: bunServer.executablePath,
+        cwd: environment.backendCwd,
+        env: {
+          ...backendChildEnvPatch(),
+          NODE_PATH: bunServer.nodeModulesDir,
+          T3CODE_STATIC_DIR: bunServer.clientDir,
+          T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
+          T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
+          [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
+        },
+        extendEnv: true,
+        bootstrap,
+        bootstrapDelivery: "fd3",
+        httpBaseUrl: backendExposure.httpBaseUrl,
+        captureOutput: true,
+        preflightFailure: Option.none(),
+      } satisfies DesktopBackendManager.DesktopBackendStartConfig;
+    }
 
     return {
       executablePath: process.execPath,
@@ -880,6 +944,10 @@ export const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
+    const bunAotServer = yield* resolveBunAotServer().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+    );
     const cliPath = yield* DesktopCliShim.install.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -888,6 +956,7 @@ export const make = Effect.gen(function* () {
     return yield* resolvePrimaryStartConfig({
       ...shared,
       resourceMonitorPath,
+      bunAotServer,
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),

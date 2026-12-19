@@ -1,9 +1,11 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LogLevel from "effect/LogLevel";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -283,8 +285,34 @@ export const layerTest = (cwd: string, baseDirOrPrefix: string | { readonly pref
   Layer.effect(ServerConfig, makeTest(cwd, baseDirOrPrefix));
 
 export const resolveStaticDir = Effect.fn(function* () {
-  const { join, resolve } = yield* Path.Path;
+  const { dirname, join, resolve } = yield* Path.Path;
   const { exists } = yield* FileSystem.FileSystem;
+
+  const configuredStaticDir = Option.getOrUndefined(
+    yield* Config.String("T3CODE_STATIC_DIR").pipe(
+      Config.option,
+      Effect.orElseSucceed(() => Option.none<string>()),
+    ),
+  )?.trim();
+  if (configuredStaticDir) {
+    const resolvedConfigured = resolve(configuredStaticDir);
+    const configuredStat = yield* exists(join(resolvedConfigured, "index.html")).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    if (configuredStat) {
+      return resolvedConfigured;
+    }
+  }
+
+  // Standalone compiled binaries (such as Bun AOT) live beside `client/` on real disk.
+  const siblingClient = resolve(join(dirname(process.execPath), "client"));
+  const siblingStat = yield* exists(join(siblingClient, "index.html")).pipe(
+    Effect.orElseSucceed(() => false),
+  );
+  if (siblingStat) {
+    return siblingClient;
+  }
+
   const bundledClient = resolve(join(import.meta.dirname, "client"));
   const bundledStat = yield* exists(join(bundledClient, "index.html")).pipe(
     Effect.orElseSucceed(() => false),

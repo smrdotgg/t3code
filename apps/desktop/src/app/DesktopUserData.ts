@@ -4,6 +4,12 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import {
+  DESKTOP_USER_DATA_DEV_DIR_NAME,
+  DESKTOP_USER_DATA_DIR_NAME,
+  isBunAotBuildVariant,
+} from "./DesktopBuildVariant.ts";
+
 export class DesktopUserDataInitializationError extends Schema.TaggedError<DesktopUserDataInitializationError>()(
   "DesktopUserDataInitializationError",
   {
@@ -44,10 +50,13 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
       return path.resolve(input.userDataDirectoryOverride);
     }
     const names = input.isDevelopment
-      ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
-      : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };
+      ? { current: DESKTOP_USER_DATA_DEV_DIR_NAME, legacy: "T3 Code (Dev)" }
+      : { current: DESKTOP_USER_DATA_DIR_NAME, legacy: "T3 Code (Alpha)" };
     const destinationPath = path.join(input.appDataDirectory, names.current);
     const legacyPath = path.join(input.appDataDirectory, names.legacy);
+    if (isBunAotBuildVariant) {
+      return destinationPath;
+    }
     const inspect = (resourcePath: string) =>
       fs
         .exists(resourcePath)

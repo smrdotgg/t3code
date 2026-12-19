@@ -6,6 +6,7 @@ node_modules
 *.tsbuildinfo
 apps/*/dist
 apps/*/dist-exe
+apps/*/dist-bun
 infra/*/dist
 .astro
 packages/*/dist
@@ -14,6 +15,7 @@ packages/*/dist
 build/
 .logs/
 release/
+release-bun/
 release-mock/
 .t3
 .idea/
