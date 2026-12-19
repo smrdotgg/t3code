@@ -250,6 +250,7 @@ jobs:
       - name: Download all installer artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: t3code-bun-aot-*
           path: release-artifacts
           merge-multiple: true
 
