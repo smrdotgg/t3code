@@ -21,6 +21,7 @@ export const DESKTOP_USER_DATA_DIR_NAME = isBunAotBuildVariant ? "t3code-bun-v2"
 export const DESKTOP_USER_DATA_DEV_DIR_NAME = isBunAotBuildVariant
   ? "t3code-bun-dev"
   : "t3code-dev";
+export const DESKTOP_DEFAULT_BACKEND_PORT = isBunAotBuildVariant ? 4773 : 3773;
 export const DESKTOP_LINUX_ENTRY_NAME = isBunAotBuildVariant
   ? "com.smrdotgg.T3CodeBun.desktop"
   : "com.t3tools.T3Code.desktop";
