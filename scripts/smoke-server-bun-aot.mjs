@@ -96,8 +96,10 @@ const bootstrap = {
 };
 
 const t0 = Date.now();
+// Use os.tmpdir() as cwd (not the binary dir) so this matches Electron's launch
+// environment and verifies NODE_PATH resolution of external native packages.
 const child = NodeChildProcess.spawn(resolvedBinary, ["--bootstrap-fd", "3"], {
-  cwd: NodePath.dirname(resolvedBinary),
+  cwd: NodeOS.tmpdir(),
   env: cleanEnv,
   stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"],
 });

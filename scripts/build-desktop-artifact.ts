@@ -1100,7 +1100,14 @@ export const BUN_SERVER_EXTRA_RESOURCES = [
   {
     from: BUN_SERVER_RESOURCE_SOURCE_DIR,
     to: "bun-server",
-    filter: ["**/*"],
+    filter: ["**/*", "!**/*.map"],
+  },
+  // electron-builder's createFilter unconditionally drops a direct `node_modules` child of `from`,
+  // so copy `bun-server/node_modules` from its own source root so external native addons ship intact.
+  {
+    from: `${BUN_SERVER_RESOURCE_SOURCE_DIR}/node_modules`,
+    to: "bun-server/node_modules",
+    filter: ["**/*", "!**/*.map", "!.bin", "!.bin/**/*"],
   },
 ] as const;
 export const WSL_RUNTIME_ARCHIVE_NAME = "wsl-runtime.tar.gz";
@@ -3388,28 +3395,95 @@ export const stageBunAotServer = Effect.fn("stageBunAotServer")(function* (input
   yield* Effect.log(
     `[desktop-artifact] Staged Bun AOT server (${binaryName}, ${(Number(binStat.size) / (1024 * 1024)).toFixed(1)} MiB).`,
   );
+});
 
+export class BunAotPackagedPayloadValidationError extends Schema.TaggedError<BunAotPackagedPayloadValidationError>()(
+  "BunAotPackagedPayloadValidationError",
+  {
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export const validatePackagedBunAotServer = Effect.fn(
+  "desktopArtifact.validatePackagedBunAotServer",
+)(function* (input: {
+  readonly stageDistDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly repoRoot: string;
+  readonly verbose: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const hostPlatform = yield* HostProcess.Platform;
   const hostArch = yield* HostProcess.Architecture;
+
+  let resourcesDir: string | undefined;
+  const stageEntries = yield* fs.readDirectory(input.stageDistDir);
+  if (input.platform === "mac") {
+    for (const entry of stageEntries) {
+      if (!entry.startsWith("mac")) continue;
+      const macDir = path.join(input.stageDistDir, entry);
+      const apps = yield* fs.readDirectory(macDir).pipe(Effect.orElseSucceed(() => []));
+      const appName = apps.find((name) => name.endsWith(".app"));
+      if (appName) {
+        resourcesDir = path.join(macDir, appName, "Contents", "Resources");
+        break;
+      }
+    }
+  } else {
+    const unpacked = stageEntries.find((entry) => entry.endsWith("-unpacked"));
+    if (unpacked) {
+      resourcesDir = path.join(input.stageDistDir, unpacked, "resources");
+    }
+  }
+
+  if (!resourcesDir) {
+    return yield* new BunAotPackagedPayloadValidationError({
+      detail: `Could not locate packaged resources directory under ${input.stageDistDir} to validate Bun AOT server.`,
+    });
+  }
+
+  const bunServerDir = path.join(resourcesDir, "bun-server");
+  const binaryName = input.platform === "win" ? "t3-server-bun.exe" : "t3-server-bun";
+  const binaryPath = path.join(bunServerDir, binaryName);
+  const nodeModulesDir = path.join(bunServerDir, "node_modules");
+  const clientDir = path.join(bunServerDir, "client");
+  const fffNodePkg = path.join(nodeModulesDir, "@ff-labs", "fff-node", "package.json");
+
+  for (const requiredPath of [binaryPath, nodeModulesDir, clientDir, fffNodePkg]) {
+    if (!(yield* fs.exists(requiredPath))) {
+      return yield* new BunAotPackagedPayloadValidationError({
+        detail: `Packaged Bun AOT payload is missing required path: ${requiredPath}`,
+      });
+    }
+  }
+
   const expectedHostPlatform =
     input.platform === "win" ? "win32" : input.platform === "mac" ? "darwin" : "linux";
   if (hostPlatform === expectedHostPlatform && hostArch === input.arch) {
-    yield* Effect.log("[desktop-artifact] Smoke-testing staged Bun AOT server...");
+    yield* Effect.log(
+      `[desktop-artifact] Smoke-testing packaged Bun AOT server at ${binaryPath}...`,
+    );
     const smokeCommand = yield* resolveSpawnCommand("node", [
       path.join(input.repoRoot, "scripts/smoke-server-bun-aot.mjs"),
       "--binary",
-      outputBinaryPath,
+      binaryPath,
       "--node-modules",
-      path.join(bunServerDir, "node_modules"),
+      nodeModulesDir,
       "--static-dir",
-      path.join(bunServerDir, "client"),
+      clientDir,
     ]);
     yield* runCommand(
       ChildProcess.make(smokeCommand.command, smokeCommand.args, {
         cwd: input.repoRoot,
         shell: smokeCommand.shell,
       }),
-      { label: "node scripts/smoke-server-bun-aot.mjs", verbose: input.verbose },
+      { label: "node scripts/smoke-server-bun-aot.mjs (packaged)", verbose: input.verbose },
     );
   }
 });
@@ -4582,6 +4656,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
   if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
     yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
+  }
+  if (options.bunAot) {
+    yield* validatePackagedBunAotServer({
+      stageDistDir,
+      platform: options.platform,
+      arch: options.arch,
+      repoRoot,
+      verbose: options.verbose,
+    });
   }
 
   const copiedArtifacts = yield* copyDesktopBuildArtifacts(
