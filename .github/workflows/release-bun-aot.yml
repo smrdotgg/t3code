@@ -121,7 +121,7 @@ jobs:
             arch: x64
             rust_target: x86_64-pc-windows-msvc
           - label: macOS arm64 (DMG)
-            runner: macos-26
+            runner: macos-15
             platform: mac
             target: dmg
             arch: arm64
@@ -147,6 +147,14 @@ jobs:
         with:
           install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
+      - name: Ensure Windows PATH has native Vite+ bin dir
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cygpath -w "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
+          cygpath -w "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
       - name: Setup Bun 1.5.0
         uses: oven-sh/setup-bun@v2
         with:
@@ -161,11 +169,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcode_app="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app /Applications/Xcode.app 2>/dev/null | head -n 1 || true)"
+          xcode_app="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
           if [[ -n "$xcode_app" ]]; then
+            echo "Selecting $xcode_app"
             sudo xcode-select -s "$xcode_app/Contents/Developer"
           fi
-          xcodebuild -version || true
+          xcodebuild -version
 
       - name: Cache resource monitor
         id: resource_monitor_cache
